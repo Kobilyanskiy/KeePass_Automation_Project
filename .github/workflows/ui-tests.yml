@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write   # push the Allure report to the gh-pages branch
+
+concurrency:
+  group: ui-tests-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   ui-tests:
     # Hosted Windows runners have an interactive desktop session, so FlaUI can drive real windows
@@ -14,6 +21,10 @@ jobs:
     env:
       KEEPASS_VERSION: "2.62"
       KEEPASS_DIR: ${{ github.workspace }}\KeePass
+      ALLURE_VERSION: "2.32.0"
+      ALLURE_RESULTS: KeePass.UiTests\bin\Release\net8.0-windows\allure-results
+      # Publish the report only for pushes to main (not for pull requests)
+      PUBLISH_REPORT: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -60,3 +71,62 @@ jobs:
             TestResults/
             KeePass.UiTests/bin/Release/**/*.png
           if-no-files-found: ignore
+
+      # ---------- Allure ----------
+      - name: Get previous report (for history and trends)
+        if: always() && env.PUBLISH_REPORT == 'true'
+        continue-on-error: true   # there is no gh-pages branch before the first publish
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: gh-pages
+
+      - uses: actions/setup-java@v4
+        if: always()
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Generate Allure report
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path $env:ALLURE_RESULTS)) { Write-Warning "No allure-results: tests did not run"; exit 0 }
+          if (Test-Path gh-pages/history) { Copy-Item gh-pages/history "$env:ALLURE_RESULTS/history" -Recurse -Force }
+
+          # Environment block and link back to this CI run in the report
+          @"
+          KeePass=$env:KEEPASS_VERSION
+          OS=$env:ImageOS
+          Branch=$env:GITHUB_REF_NAME
+          Commit=$env:GITHUB_SHA
+          "@ | Set-Content "$env:ALLURE_RESULTS/environment.properties"
+          @{
+            name = "GitHub Actions"; type = "github"
+            buildName = "Run #$env:GITHUB_RUN_NUMBER"
+            buildOrder = [int]$env:GITHUB_RUN_NUMBER
+            buildUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            reportUrl = "https://$env:GITHUB_REPOSITORY_OWNER.github.io/$($env:GITHUB_REPOSITORY.Split('/')[1])/"
+          } | ConvertTo-Json | Set-Content "$env:ALLURE_RESULTS/executor.json"
+
+          $zip = "$env:RUNNER_TEMP\allure.zip"
+          Invoke-WebRequest "https://github.com/allure-framework/allure2/releases/download/$env:ALLURE_VERSION/allure-$env:ALLURE_VERSION.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          & "$env:RUNNER_TEMP\allure-$env:ALLURE_VERSION\bin\allure.bat" generate $env:ALLURE_RESULTS -o allure-report --clean
+          if ($LASTEXITCODE -ne 0) { throw "allure generate failed" }
+
+      - name: Upload Allure report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-report
+          path: allure-report/
+          if-no-files-found: ignore
+
+      - name: Publish Allure report to GitHub Pages
+        if: always() && env.PUBLISH_REPORT == 'true' && hashFiles('allure-report/index.html') != ''
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: allure-report
