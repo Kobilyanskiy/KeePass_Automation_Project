@@ -3,6 +3,7 @@ using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Conditions;
 using FlaUI.Core.Definitions;
+using FlaUI.Core.Capturing;
 using FlaUI.Core.Input;
 using FlaUI.Core.WindowsAPI;
 using FlaUI.Core.Tools;
@@ -12,7 +13,9 @@ namespace KeePass.UiTests;
 
 public class CreateDatabaseTests
 {
-    private const string KeePassExe = @"C:\tools\KeePass\KeePass.exe";
+    // Locally: C:\tools\KeePass. On CI the workflow sets KEEPASS_EXE to the unpacked portable KeePass.
+    private static readonly string KeePassExe =
+        Environment.GetEnvironmentVariable("KEEPASS_EXE") is { Length: > 0 } exe ? exe : @"C:\tools\KeePass\KeePass.exe";
     private Application _app = null!;
     private UIA3Automation _automation = null!;
     private ConditionFactory _cf = null!;
@@ -22,7 +25,7 @@ public class CreateDatabaseTests
     public void SetUp()
     {
     foreach (var p in Process.GetProcessesByName("KeePass")) p.Kill();
-    var dir = @"C:\tools\KeePass\TestData";
+    var dir = Path.Combine(Path.GetDirectoryName(KeePassExe)!, "TestData");
     Directory.CreateDirectory(dir);
     _dbPath = Path.Combine(dir, $"new_{Guid.NewGuid():N}.kdbx");
     _automation = new UIA3Automation();
@@ -98,10 +101,18 @@ public class CreateDatabaseTests
     [TearDown]
     public void TearDown()
     {
+        // On failure keep a screenshot of the screen: on CI it is the only way to see which dialog got stuck
+        if (TestContext.CurrentContext.Result.Outcome.Status == NUnit.Framework.Interfaces.TestStatus.Failed)
+        {
+            var shot = Path.Combine(TestContext.CurrentContext.WorkDirectory,
+                $"{TestContext.CurrentContext.Test.Name}_{DateTime.Now:HHmmss}.png");
+            Capture.Screen().ToFile(shot);
+            TestContext.AddTestAttachment(shot);
+        }
         _app?.Close();
         _app?.Dispose();
         _automation?.Dispose();
-        if (File.Exists(_dbPath)) File.Delete(_dbPath);
+        //if (File.Exists(_dbPath)) File.Delete(_dbPath);
     }
 }   
 

@@ -1,0 +1,62 @@
+name: UI tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  ui-tests:
+    # Hosted Windows runners have an interactive desktop session, so FlaUI can drive real windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      KEEPASS_VERSION: "2.62"
+      KEEPASS_DIR: ${{ github.workspace }}\KeePass
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Download portable KeePass
+        shell: pwsh
+        run: |
+          $url = "https://sourceforge.net/projects/keepass/files/KeePass%202.x/$env:KEEPASS_VERSION/KeePass-$env:KEEPASS_VERSION.zip/download"
+          $zip = "$env:RUNNER_TEMP\KeePass.zip"
+          for ($i = 1; $i -le 3; $i++) {
+            try { Invoke-WebRequest $url -OutFile $zip -UserAgent "Wget" -MaximumRedirection 10; break }
+            catch { if ($i -eq 3) { throw }; Start-Sleep 10 }
+          }
+          Expand-Archive $zip -DestinationPath $env:KEEPASS_DIR -Force
+          # Skip the first-start "check for updates?" question
+          @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <Configuration>
+            <Application>
+              <Start>
+                <CheckForUpdate>false</CheckForUpdate>
+                <CheckForUpdateConfigured>true</CheckForUpdateConfigured>
+              </Start>
+            </Application>
+          </Configuration>
+          '@.Trim() | Set-Content "$env:KEEPASS_DIR\KeePass.config.xml" -Encoding utf8
+          "KEEPASS_EXE=$env:KEEPASS_DIR\KeePass.exe" >> $env:GITHUB_ENV
+
+      - name: Build
+        run: dotnet build KeePassUiTests.sln -c Release
+
+      - name: Test
+        run: dotnet test KeePassUiTests.sln -c Release --no-build --logger "trx;LogFileName=results.trx" --logger "console;verbosity=normal" --results-directory TestResults
+
+      - name: Upload results and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            TestResults/
+            KeePass.UiTests/bin/Release/**/*.png
+          if-no-files-found: ignore
