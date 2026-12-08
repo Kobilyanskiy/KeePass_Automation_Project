@@ -1,0 +1,108 @@
+using System.Diagnostics;
+using FlaUI.Core;
+using FlaUI.Core.AutomationElements;
+using FlaUI.Core.Conditions;
+using FlaUI.Core.Definitions;
+using FlaUI.Core.Input;
+using FlaUI.Core.WindowsAPI;
+using FlaUI.Core.Tools;
+using FlaUI.UIA3;
+
+namespace KeePass.UiTests;
+
+public class CreateDatabaseTests
+{
+    private const string KeePassExe = @"C:\tools\KeePass\KeePass.exe";
+    private Application _app = null!;
+    private UIA3Automation _automation = null!;
+    private ConditionFactory _cf = null!;
+    private string _dbPath = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+    foreach (var p in Process.GetProcessesByName("KeePass")) p.Kill();
+    var dir = @"C:\tools\KeePass\TestData";
+    Directory.CreateDirectory(dir);
+    _dbPath = Path.Combine(dir, $"new_{Guid.NewGuid():N}.kdbx");
+    _automation = new UIA3Automation();
+    _cf = _automation.ConditionFactory;
+    _app = Application.Launch(KeePassExe);
+    }   
+    
+    [Test]
+    public void CreateNewDatabase_WithMasterPassword()
+    {
+        var main = _app.GetMainWindow(_automation);
+
+        var toolbar = main.FindFirstDescendant(_cf.ByAutomationId("m_toolMain"));
+        toolbar.FindFirstChild(_cf.ByControlType(ControlType.Button).And(_cf.ByName("New Database")))
+        .AsButton().Click();
+
+        var info = WaitForWindow(main, "KeePass");
+        info.FindFirstDescendant(_cf.ByAutomationId("CommandButton_1").And(_cf.ByName("OK")))
+        .AsButton().Click();
+
+        var createModal = WaitForWindow(main, "Create New Database");
+        // Edit "1001" inside FileNameControlHost. Must be typed: setting .Text via ValuePattern
+        // changes the field visually, but the dialog ignores it and saves as the default "Database.kdbx"
+        var fileName = createModal.FindFirstDescendant(_cf.ByControlType(ControlType.Edit).And(_cf.ByAutomationId("1001")))
+            .AsTextBox();
+        fileName.Focus();
+        Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
+        Keyboard.Type(_dbPath);
+        Assert.That(Retry.WhileFalse(() => fileName.Text == _dbPath, TimeSpan.FromSeconds(3)).Result, Is.True,
+            $"File name field contains '{fileName.Text}' instead of the path");
+        // Button only: files in the list also have AutomationId "1"
+        createModal.FindFirstDescendant(_cf.ByControlType(ControlType.Button).And(_cf.ByAutomationId("1")))
+            .AsButton().Invoke();
+
+        var keyDialog = WaitForWindow(main, "Create Master Key");
+        keyDialog.FindFirstDescendant(_cf.ByAutomationId("m_tbPassword")).AsTextBox().Enter("MasterPassword");
+        keyDialog.FindFirstDescendant(_cf.ByAutomationId("m_tbRepeatPassword")).AsTextBox().Enter("MasterPassword");
+        keyDialog.FindFirstDescendant(_cf.ByAutomationId("m_btnOK")).AsButton().Click();
+
+        // KeePass treats "MasterPassword" as weak and asks for confirmation: "Yes" button has AutomationId "6"
+        Retry.WhileNull(
+            () => keyDialog.FindFirstDescendant(_cf.ByControlType(ControlType.Button).And(_cf.ByAutomationId("6"))),
+            TimeSpan.FromSeconds(5)).Result
+            ?.AsButton().Click();
+
+        var configDialog = WaitForWindow(main, "Configure New Database");
+        configDialog.FindFirstDescendant(_cf.ByAutomationId("m_btnOK")).AsButton().Click();
+
+        // "Emergency Sheet" offer -> Skip
+        var emergency = WaitForWindow(main, "KeePass");
+        emergency.FindFirstDescendant(_cf.ByAutomationId("CommandLink_2")).AsButton().Click();
+
+        // A new database stays unsaved (title "name.kdbx* - KeePass") until Save
+        var expectedTitle = Path.GetFileName(_dbPath);
+        Assert.That(Retry.WhileFalse(() => main.Title.Contains(expectedTitle), TimeSpan.FromSeconds(5)).Result, Is.True,
+            $"Main window title is '{main.Title}', expected it to contain '{expectedTitle}'");
+        toolbar.FindFirstChild(_cf.ByControlType(ControlType.Button).And(_cf.ByName("Save Database")))
+            .AsButton().Click();
+
+        var created = Retry.WhileFalse(() => File.Exists(_dbPath), TimeSpan.FromSeconds(10)).Result;
+        Assert.That(created, Is.True, $"Database file was not created: {_dbPath}");
+        Assert.That(new FileInfo(_dbPath).Length, Is.GreaterThan(0), "Database file is empty");    
+    }
+    private Window WaitForWindow(Window main, string title) =>
+    Retry.WhileNull(
+        () =>
+            main.FindFirstChild(_cf.ByControlType(ControlType.Window).And(_cf.ByName(title)))?.AsWindow()
+            ?? _app.GetAllTopLevelWindows(_automation)
+                   .FirstOrDefault(w => w.Title.Contains(title) && !w.Equals(main)),
+        TimeSpan.FromSeconds(10)).Result
+    ?? throw new Exception($"Window '{title}' did not appear");
+
+    [TearDown]
+    public void TearDown()
+    {
+        _app?.Close();
+        _app?.Dispose();
+        _automation?.Dispose();
+        if (File.Exists(_dbPath)) File.Delete(_dbPath);
+    }
+}   
+
+
